@@ -204,17 +204,23 @@ class MusicState:
     def ensure_voice(self) -> bool:
         return self.voice is not None and self.voice.is_connected()
 
-async def resolve_track(query: str, requester: str) -> Track:
+def _extract_info_sync(query: str):
+    """Synchronous function to extract info - runs in thread pool"""
     with yt_dlp.YoutubeDL(ytdlp_format) as ydl:
-        info = ydl.extract_info(query, download=False)
-        if "entries" in info:
-            info = info["entries"][0]
-        title = info.get("title", "Desconocido")
-        webpage_url = info.get("webpage_url") or info.get("url")
-        formats = info.get("formats", [])
-        stream = next((f for f in formats if f.get("acodec") and f.get("url")), None)
-        stream_url = stream.get("url") if stream else info.get("url")
-        return Track(title=title, url=webpage_url, stream_url=stream_url, requested_by=requester)
+        return ydl.extract_info(query, download=False)
+
+async def resolve_track(query: str, requester: str) -> Track:
+    # Run blocking yt-dlp operation in a thread to avoid blocking the event loop
+    info = await asyncio.to_thread(_extract_info_sync, query)
+    
+    if "entries" in info:
+        info = info["entries"][0]
+    title = info.get("title", "Desconocido")
+    webpage_url = info.get("webpage_url") or info.get("url")
+    formats = info.get("formats", [])
+    stream = next((f for f in formats if f.get("acodec") and f.get("url")), None)
+    stream_url = stream.get("url") if stream else info.get("url")
+    return Track(title=title, url=webpage_url, stream_url=stream_url, requested_by=requester)
 
 async def start_player(guild_id: int, channel: discord.abc.Messageable):
     state = bot.music[guild_id]
@@ -631,16 +637,25 @@ async def leave(interaction: discord.Interaction):
     state = bot.music.get(interaction.guild_id)
     if not state or not state.ensure_voice():
         return await interaction.response.send_message("No estoy en un canal de voz.", ephemeral=True)
+    
+    # Defer immediately to prevent timeout
+    await interaction.response.defer(thinking=True)
+    
     await state.voice.disconnect(force=True)
     state.voice = None
     state.queue.clear()
     state.now_playing = None
-    await interaction.response.send_message("Hasta luego 👋")
+    await interaction.followup.send("Hasta luego 👋")
 
 @app_commands.command(name="play", description="Reproduce una canción por URL o búsqueda (YouTube, etc.)")
 @app_commands.describe(query="URL o búsqueda, p. ej.: never gonna give you up")
 async def play(interaction: discord.Interaction, query: str):
-    await interaction.response.defer(thinking=True)
+    try:
+        await interaction.response.defer(thinking=True)
+    except (discord.NotFound, discord.HTTPException):
+        # Interaction expired or already acknowledged
+        return
+    
     guild = interaction.guild
     if not guild:
         return await interaction.followup.send("Error: no guild.")
