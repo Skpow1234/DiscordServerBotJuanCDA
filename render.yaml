@@ -1,0 +1,19 @@
+services:
+  - type: worker
+    name: discord-bot
+    env: docker
+    plan: starter
+    autoDeploy: true
+    disk:
+      name: bot-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: OWNER_ID
+        sync: false
+      - key: ENABLE_MESSAGE_XP
+        value: "1" 
+      - key: DB_PATH
+        value: "/data/guild_data.sqlite3"
