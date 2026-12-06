@@ -5,6 +5,7 @@ use rand::Rng;
 
 use crate::champions;
 use crate::db::{self, ClaimResult};
+use crate::moves;
 use crate::theme;
 use crate::util::{self, is_forbidden};
 use crate::{Context, Data, Error};
@@ -28,6 +29,7 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         minecraft_seed(),
         steam_whois(),
         theme_now(),
+        solo_mover(),
     ]
 }
 
@@ -712,5 +714,19 @@ async fn theme_now(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
     theme::apply(ctx.serenity_context()).await;
     reply_ephemeral(ctx, "🎨 Tema aplicado.").await?;
+    Ok(())
+}
+
+/// Deja que solo el dueño pueda mover gente entre canales de voz
+#[poise::command(slash_command, guild_only)]
+async fn solo_mover(ctx: Context<'_>) -> Result<(), Error> {
+    let guild_id = ctx.guild_id().expect("guild_only");
+    ctx.defer_ephemeral().await?;
+    let guild = ctx.http().get_guild(guild_id).await?;
+    if ctx.author().id != guild.owner_id {
+        return reply_ephemeral(ctx, "Solo el dueño del servidor puede usar esto.").await;
+    }
+    let report = moves::lock_guild(ctx.http(), guild_id, guild.owner_id).await?;
+    reply_ephemeral(ctx, moves::report_message(&report)).await?;
     Ok(())
 }

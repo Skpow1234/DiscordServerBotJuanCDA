@@ -1,6 +1,7 @@
 mod champions;
 mod commands;
 mod db;
+mod moves;
 mod theme;
 mod util;
 
@@ -65,6 +66,25 @@ async fn main() {
             let db_path = db_path.clone();
             Box::pin(async move {
                 poise::builtins::register_globally(ctx, &framework.options().commands).await?;
+                let guilds = ctx.http.get_guilds(None, Some(200)).await?;
+                for partial in &guilds {
+                    if let Err(err) = poise::builtins::register_in_guild(
+                        ctx,
+                        &framework.options().commands,
+                        partial.id,
+                    )
+                    .await
+                    {
+                        tracing::warn!(guild_id = %partial.id, %err, "no se pudieron registrar los comandos del servidor");
+                    }
+                    match ctx.http.get_guild(partial.id).await {
+                        Ok(guild) => match moves::lock_guild(&ctx.http, guild.id, guild.owner_id).await {
+                            Ok(report) => tracing::info!("{}", moves::report_message(&report)),
+                            Err(err) => tracing::error!(guild_id = %guild.id, %err, "no se pudo limitar quién mueve gente"),
+                        },
+                        Err(err) => tracing::warn!(guild_id = %partial.id, %err, "no se pudo leer el servidor"),
+                    }
+                }
                 let http_ctx = ctx.clone();
                 tokio::spawn(async move {
                     let mut interval = tokio::time::interval(THEME_INTERVAL);
