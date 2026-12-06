@@ -1,0 +1,16 @@
+[package]
+name = "discord-server-bot"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Bot de Discord para un servidor de amigos: XP, juegos y temas de temporada"
+
+[dependencies]
+chrono = "0.4"
+dotenvy = "0.15"
+poise = "0.7"
+rand = "0.9"
+rusqlite = { version = "0.37", features = ["bundled"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

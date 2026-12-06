@@ -1,3 +1,4 @@
 .env
 guild_data.sqlite3
 lol.py
+/target
