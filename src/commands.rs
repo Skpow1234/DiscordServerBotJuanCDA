@@ -5,7 +5,9 @@ use rand::Rng;
 
 use crate::champions;
 use crate::db::{self, ClaimResult};
+use crate::gate;
 use crate::moves;
+use crate::roles;
 use crate::theme;
 use crate::util::{self, is_forbidden};
 use crate::{Context, Data, Error};
@@ -30,6 +32,8 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         steam_whois(),
         theme_now(),
         solo_mover(),
+        bienvenida(),
+        roles_viejos(),
     ]
 }
 
@@ -728,5 +732,39 @@ async fn solo_mover(ctx: Context<'_>) -> Result<(), Error> {
     }
     let report = moves::lock_guild(ctx.http(), guild_id, guild.owner_id).await?;
     reply_ephemeral(ctx, moves::report_message(&report)).await?;
+    Ok(())
+}
+
+/// Publica la bienvenida y cierra los canales hasta que elijan un rol
+#[poise::command(slash_command, guild_only)]
+async fn bienvenida(ctx: Context<'_>) -> Result<(), Error> {
+    let guild_id = ctx.guild_id().expect("guild_only");
+    ctx.defer_ephemeral().await?;
+    let guild = ctx.http().get_guild(guild_id).await?;
+    if ctx.author().id != guild.owner_id {
+        return reply_ephemeral(ctx, "Solo el dueño del servidor puede usar esto.").await;
+    }
+    let report = gate::apply_with_db(
+        ctx.http(),
+        &ctx.data().db,
+        guild_id,
+        ctx.framework().bot_id(),
+    )
+    .await?;
+    reply_ephemeral(ctx, gate::report_message(&report)).await?;
+    Ok(())
+}
+
+/// Quita permisos de administración de los roles viejos y conserva el nombre
+#[poise::command(slash_command, guild_only)]
+async fn roles_viejos(ctx: Context<'_>) -> Result<(), Error> {
+    let guild_id = ctx.guild_id().expect("guild_only");
+    ctx.defer_ephemeral().await?;
+    let guild = ctx.http().get_guild(guild_id).await?;
+    if ctx.author().id != guild.owner_id {
+        return reply_ephemeral(ctx, "Solo el dueño del servidor puede usar esto.").await;
+    }
+    let report = roles::replace_bloated(ctx.http(), guild_id).await?;
+    reply_ephemeral(ctx, roles::report_message(&report)).await?;
     Ok(())
 }

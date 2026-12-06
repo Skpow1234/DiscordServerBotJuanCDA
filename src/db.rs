@@ -14,6 +14,11 @@ CREATE TABLE IF NOT EXISTS user_stats (
     last_claim_ts INTEGER DEFAULT 0,
     PRIMARY KEY (guild_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS gate_message (
+    guild_id INTEGER PRIMARY KEY,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL
+);
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,6 +228,29 @@ pub fn server_stats(conn: &Connection, guild_id: i64) -> rusqlite::Result<Server
     })
 }
 
+pub fn gate_message(conn: &Connection, guild_id: i64) -> rusqlite::Result<Option<(i64, i64)>> {
+    conn.query_row(
+        "SELECT channel_id, message_id FROM gate_message WHERE guild_id = ?1",
+        params![guild_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+}
+
+pub fn set_gate_message(
+    conn: &Connection,
+    guild_id: i64,
+    channel_id: i64,
+    message_id: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO gate_message (guild_id, channel_id, message_id) VALUES (?1, ?2, ?3)
+         ON CONFLICT(guild_id) DO UPDATE SET channel_id = excluded.channel_id, message_id = excluded.message_id",
+        params![guild_id, channel_id, message_id],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +292,15 @@ mod tests {
         assert_eq!(stats.voice_seconds, 119);
         assert_eq!(stats.xp, 5);
         assert_eq!(stats.level, 1);
+    }
+
+    #[test]
+    fn gate_message_roundtrip() {
+        let conn = memory();
+        assert_eq!(gate_message(&conn, 1).unwrap(), None);
+        set_gate_message(&conn, 1, 2, 3).unwrap();
+        assert_eq!(gate_message(&conn, 1).unwrap(), Some((2, 3)));
+        set_gate_message(&conn, 1, 4, 5).unwrap();
+        assert_eq!(gate_message(&conn, 1).unwrap(), Some((4, 5)));
     }
 }

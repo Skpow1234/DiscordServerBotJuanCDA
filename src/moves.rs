@@ -1,5 +1,6 @@
 use poise::serenity_prelude as serenity;
 
+use crate::util::is_forbidden;
 use crate::Error;
 
 const MOVE: serenity::Permissions = serenity::Permissions::MOVE_MEMBERS;
@@ -8,8 +9,10 @@ const MOVE: serenity::Permissions = serenity::Permissions::MOVE_MEMBERS;
 pub struct LockReport {
     pub channels: u32,
     pub roles: u32,
+    pub bot_can_lock: bool,
     pub admin_roles: Vec<String>,
     pub skipped_roles: Vec<String>,
+    pub skipped_channels: Vec<String>,
 }
 
 pub fn set_move_bit(
@@ -34,25 +37,52 @@ pub async fn lock_guild(
 ) -> Result<LockReport, Error> {
     let mut report = LockReport::default();
     let roles = guild_id.roles(http).await?;
+    let admins: Vec<String> = roles
+        .values()
+        .filter(|role| role.permissions.contains(serenity::Permissions::ADMINISTRATOR))
+        .map(|role| {
+            if role.managed {
+                format!("{} (bot)", role.name)
+            } else {
+                role.name.clone()
+            }
+        })
+        .collect();
+    tracing::info!(
+        "roles con administrador: {}",
+        if admins.is_empty() {
+            "ninguno".to_string()
+        } else {
+            admins.join(", ")
+        }
+    );
+    report.bot_can_lock = bot_can_move(http, guild_id, &roles).await?;
     for role in roles.values() {
-        if role
-            .permissions
-            .contains(serenity::Permissions::ADMINISTRATOR)
-            && !role.managed
-        {
+        let had_admin = !role.managed
+            && role
+                .permissions
+                .contains(serenity::Permissions::ADMINISTRATOR);
+        if had_admin {
             report.admin_roles.push(role.name.clone());
         }
-        if role.managed || !role.permissions.contains(MOVE) {
+        let mut updated = role.permissions;
+        updated.remove(MOVE);
+        if role.managed || updated == role.permissions {
             continue;
         }
-        let updated = role.permissions.difference(MOVE);
-        let edit = serenity::EditRole::new()
-            .permissions(updated)
-            .audit_log_reason("Solo el dueño puede mover miembros");
-        match guild_id.edit_role(http, role.id, edit).await {
+        let edit = serenity::EditRole::new().permissions(updated);
+        match http
+            .edit_role(
+                guild_id,
+                role.id,
+                &edit,
+                Some("Solo el dueño puede mover miembros"),
+            )
+            .await
+        {
             Ok(_) => report.roles += 1,
             Err(err) => {
-                tracing::warn!(role = %role.name, %err, "no se pudo quitar Mover miembros");
+                tracing::warn!(role = %role.name, %err, "no se pudo editar el rol");
                 report.skipped_roles.push(role.name.clone());
             }
         }
@@ -60,11 +90,16 @@ pub async fn lock_guild(
 
     let channels = guild_id.channels(http).await?;
     let everyone = guild_id.everyone_role();
+    let mut blocked = false;
     for (channel_id, channel) in channels {
         if !matches!(
             channel.kind,
             serenity::ChannelType::Voice | serenity::ChannelType::Stage
         ) {
+            continue;
+        }
+        if blocked {
+            report.skipped_channels.push(channel.name.clone());
             continue;
         }
         let changed_everyone = sync_overwrite(
@@ -74,7 +109,7 @@ pub async fn lock_guild(
             serenity::PermissionOverwriteType::Role(everyone),
             false,
         )
-        .await?;
+        .await;
         let changed_owner = sync_overwrite(
             http,
             channel_id,
@@ -82,12 +117,48 @@ pub async fn lock_guild(
             serenity::PermissionOverwriteType::Member(owner_id),
             true,
         )
-        .await?;
-        if changed_everyone || changed_owner {
-            report.channels += 1;
+        .await;
+        match (changed_everyone, changed_owner) {
+            (Ok(everyone_changed), Ok(owner_changed)) => {
+                if everyone_changed || owner_changed {
+                    report.channels += 1;
+                }
+            }
+            (Err(err), _) | (_, Err(err)) => {
+                tracing::warn!(channel = %channel.name, %err, "no se pudo actualizar el canal");
+                if is_box_forbidden(&err) {
+                    blocked = true;
+                }
+                report.skipped_channels.push(channel.name.clone());
+            }
         }
     }
     Ok(report)
+}
+
+async fn bot_can_move(
+    http: &serenity::Http,
+    guild_id: serenity::GuildId,
+    roles: &std::collections::HashMap<serenity::RoleId, serenity::Role>,
+) -> Result<bool, Error> {
+    let me = http.get_current_user().await?;
+    let mut computed = roles
+        .get(&guild_id.everyone_role())
+        .map(|role| role.permissions)
+        .unwrap_or_default();
+    if let Ok(member) = http.get_member(guild_id, me.id).await {
+        for role_id in member.roles {
+            if let Some(role) = roles.get(&role_id) {
+                computed |= role.permissions;
+            }
+        }
+    }
+    Ok(computed.contains(serenity::Permissions::ADMINISTRATOR) || computed.contains(MOVE))
+}
+
+fn is_box_forbidden(err: &Error) -> bool {
+    err.downcast_ref::<serenity::Error>()
+        .is_some_and(is_forbidden)
 }
 
 async fn sync_overwrite(
@@ -128,9 +199,20 @@ pub fn report_message(report: &LockReport) -> String {
     }
     if !report.skipped_roles.is_empty() {
         message.push_str(&format!(
-            "\nNo pude editar estos roles (están por encima del bot): {}.",
+            "\nNo pude editar estos roles porque el rol del bot está por debajo: {}.",
             report.skipped_roles.join(", ")
         ));
+    }
+    if !report.skipped_channels.is_empty() {
+        message.push_str(&format!(
+            "\nNo pude cambiar estos canales: {}.",
+            report.skipped_channels.join(", ")
+        ));
+        if !report.bot_can_lock {
+            message.push_str(
+                "\nEn el rol ServerJuan marca Mover miembros, o Administrador, y arrástralo por encima de los demás.",
+            );
+        }
     }
     message
 }

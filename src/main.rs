@@ -1,7 +1,9 @@
 mod champions;
 mod commands;
 mod db;
+mod gate;
 mod moves;
+mod roles;
 mod theme;
 mod util;
 
@@ -65,6 +67,7 @@ async fn main() {
         .setup(move |ctx, _ready, framework| {
             let db_path = db_path.clone();
             Box::pin(async move {
+                let db = Mutex::new(db::open(std::path::Path::new(&db_path))?);
                 poise::builtins::register_globally(ctx, &framework.options().commands).await?;
                 let guilds = ctx.http.get_guilds(None, Some(200)).await?;
                 for partial in &guilds {
@@ -78,10 +81,24 @@ async fn main() {
                         tracing::warn!(guild_id = %partial.id, %err, "no se pudieron registrar los comandos del servidor");
                     }
                     match ctx.http.get_guild(partial.id).await {
-                        Ok(guild) => match moves::lock_guild(&ctx.http, guild.id, guild.owner_id).await {
-                            Ok(report) => tracing::info!("{}", moves::report_message(&report)),
-                            Err(err) => tracing::error!(guild_id = %guild.id, %err, "no se pudo limitar quién mueve gente"),
-                        },
+                        Ok(guild) => {
+                            match moves::lock_guild(&ctx.http, guild.id, guild.owner_id).await {
+                                Ok(report) => tracing::info!("{}", moves::report_message(&report)),
+                                Err(err) => tracing::error!(guild_id = %guild.id, %err, "no se pudo limitar quién mueve gente"),
+                            }
+                            let welcome = {
+                                let conn = util::lock(&db);
+                                db::gate_message(&conn, util::snowflake(guild.id.get()))?
+                            };
+                            match roles::drop_listed_roles(&ctx.http, guild.id, welcome).await {
+                                Ok(report) => tracing::info!("{}", roles::drop_message(&report)),
+                                Err(err) => tracing::error!(guild_id = %guild.id, %err, "no se pudieron quitar los roles de la imagen"),
+                            }
+                            match roles::replace_bloated(&ctx.http, guild.id).await {
+                                Ok(report) => tracing::info!("{}", roles::report_message(&report)),
+                                Err(err) => tracing::error!(guild_id = %guild.id, %err, "no se pudieron reemplazar los roles viejos"),
+                            }
+                        }
                         Err(err) => tracing::warn!(guild_id = %partial.id, %err, "no se pudo leer el servidor"),
                     }
                 }
@@ -95,9 +112,8 @@ async fn main() {
                         theme::apply(&http_ctx).await;
                     }
                 });
-                let db = db::open(std::path::Path::new(&db_path))?;
                 Ok(Data {
-                    db: Mutex::new(db),
+                    db,
                     owner_id,
                     enable_message_xp,
                     voice_join: Mutex::new(HashMap::new()),
@@ -138,10 +154,10 @@ async fn on_event(
                 data_about_bot.user.name, data_about_bot.user.id
             );
             println!("📊 En {} servidor(es)", data_about_bot.guilds.len());
-            println!("🎮 Comandos: /claim, /rank, /lol_champion, /valorant_team, /botconfig");
+            println!("🎮 Comandos: /claim, /rank, /lol_champion, /valorant_team, /bienvenida");
             ctx.set_presence(
                 Some(serenity::ActivityData::playing(
-                    "/claim XP · /lol_champion · /botconfig",
+                    "/claim · elige rol en #bienvenida",
                 )),
                 serenity::OnlineStatus::Online,
             );
@@ -151,6 +167,13 @@ async fn on_event(
         }
         serenity::FullEvent::Message { new_message } if data.enable_message_xp => {
             award_message_xp(data, new_message)?;
+        }
+        serenity::FullEvent::InteractionCreate {
+            interaction: serenity::Interaction::Component(component),
+        } if component.data.custom_id.starts_with("gate:") => {
+            if let Err(err) = gate::on_component(&ctx.http, component).await {
+                tracing::error!(%err, "bienvenida");
+            }
         }
         _ => {}
     }

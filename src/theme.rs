@@ -3,7 +3,14 @@ use poise::serenity_prelude as serenity;
 
 use crate::util::is_forbidden;
 
-const CATEGORIES: &[&str] = &["Bienvenida", "Zona Gamer", "Música", "LoL", "Off-topic"];
+const CATEGORIES: &[&str] = &[
+    "Bienvenida",
+    "Zona Gamer",
+    "Música",
+    "LoL",
+    "Programación",
+    "Off-topic",
+];
 
 const SEASON_EMOJIS: &[&str] = &[
     "❄️", "❤️", "🌸", "🌼", "🌿", "🌞", "🏖️", "🎆", "🍂", "🎃", "🦃", "🎄",
